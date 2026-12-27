@@ -40,7 +40,69 @@ try:
 except sqlite3.OperationalError:
     pass  # ustun allaqachon bor
 
+try:
+    db.execute("ALTER TABLE users ADD COLUMN lang TEXT")
+except sqlite3.OperationalError:
+    pass
+
+TEXTS = {
+    "uz": {
+        "start": "🔥 Assalomu alaykum!\n\n• Instagram, TikTok, YouTube, Pinterest havolasini yuboring\n• Qo'shiq nomi, ijrochi yoki matnidan parcha yozing\n• Ovozli xabar, audio, video, dumaloq video yoki fayl yuboring — qo'shiqni topaman\n\n/lang — tilni o'zgartirish",
+        "sub": "Botdan foydalanish uchun kanallarga obuna bo'ling, so'ng qayta yuboring:",
+        "loading": "⏳ Yuklanmoqda...", "searching": "🔎 Qidirilmoqda...",
+        "big": "❌ Fayl 50 MB dan katta.", "big20": "❌ Fayl 20 MB dan kichik bo'lsin.",
+        "fail": "❌ Yuklab bo'lmadi. Havola yopiq, juda katta yoki vaqtincha bloklangan.",
+        "nothing": "❌ Hech narsa topilmadi.", "unknown": "❌ Qo'shiq aniqlanmadi.",
+        "old": "Qidiruv eskirgan, qayta yozing.", "site": "❌ Bu sayt qo'llab-quvvatlanmaydi.",
+        "caption": "❤️ @{bot} orqali istagan musiqangizni tez va oson toping! 🚀"},
+    "ru": {
+        "start": "🔥 Здравствуйте!\n\n• Отправьте ссылку Instagram, TikTok, YouTube, Pinterest\n• Напишите название песни, исполнителя или строку из текста\n• Отправьте голосовое, аудио, видео, кружок или файл — я найду песню\n\n/lang — сменить язык",
+        "sub": "Чтобы пользоваться ботом, подпишитесь на каналы и отправьте запрос снова:",
+        "loading": "⏳ Загружаю...", "searching": "🔎 Ищу...",
+        "big": "❌ Файл больше 50 МБ.", "big20": "❌ Файл должен быть меньше 20 МБ.",
+        "fail": "❌ Не удалось скачать. Ссылка закрыта, файл слишком большой или временная блокировка.",
+        "nothing": "❌ Ничего не найдено.", "unknown": "❌ Песня не распознана.",
+        "old": "Поиск устарел, напишите заново.", "site": "❌ Этот сайт не поддерживается.",
+        "caption": "❤️ Находите любую музыку быстро и легко через @{bot}! 🚀"},
+    "en": {
+        "start": "🔥 Hello!\n\n• Send an Instagram, TikTok, YouTube or Pinterest link\n• Type a song title, artist or a line of the lyrics\n• Send a voice message, audio, video, video note or file and I'll find the song\n\n/lang — change language",
+        "sub": "Please subscribe to these channels to use the bot, then send again:",
+        "loading": "⏳ Downloading...", "searching": "🔎 Searching...",
+        "big": "❌ The file is over 50 MB.", "big20": "❌ The file must be under 20 MB.",
+        "fail": "❌ Download failed. The link is private, too large or temporarily blocked.",
+        "nothing": "❌ Nothing found.", "unknown": "❌ Song not recognized.",
+        "old": "This search expired, please type it again.", "site": "❌ This site isn't supported.",
+        "caption": "❤️ Find any music quickly and easily with @{bot}! 🚀"},
+}
+
+
+def T(uid: int, key: str) -> str:
+    row = db.execute("SELECT lang FROM users WHERE id=?", (uid,)).fetchone()
+    return TEXTS.get(row[0] if row else None, TEXTS["uz"])[key]
+
+
 dp = Dispatcher()
+
+LANG_KB = InlineKeyboardMarkup(inline_keyboard=[[
+    InlineKeyboardButton(text="🇺🇿 O'zbek", callback_data="l:uz"),
+    InlineKeyboardButton(text="🇷🇺 Русский", callback_data="l:ru"),
+    InlineKeyboardButton(text="🇬🇧 English", callback_data="l:en")]])
+
+
+@dp.message(Command("lang"))
+async def choose_lang(message: Message):
+    add_user(message.from_user.id)
+    await message.answer("Tilni tanlang / Выберите язык / Choose a language", reply_markup=LANG_KB)
+
+
+@dp.callback_query(F.data.startswith("l:"))
+async def set_lang(call: CallbackQuery):
+    add_user(call.from_user.id)
+    with db:
+        db.execute("UPDATE users SET lang=? WHERE id=?", (call.data[2:], call.from_user.id))
+    await call.answer("✅")
+    await call.message.edit_text(T(call.from_user.id, "start"))
+
 slots = asyncio.Semaphore(3)     # bir vaqtda 3 ta yuklash
 
 
@@ -69,7 +131,7 @@ async def subscribed(bot: Bot, uid: int, answer_to: Message) -> bool:
         rows = [[InlineKeyboardButton(text=c, url=f"https://t.me/{c[1:]}")]
                 for c in missing]
         await answer_to.answer(
-            "Botdan foydalanish uchun kanallarga obuna bo'ling, so'ng qayta yuboring:",
+            T(uid, "sub"),
             reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
         return False
     return True
@@ -127,13 +189,13 @@ async def send_song(message: Message, name: str):
 
 
 async def send_media(message: Message, target: str, audio: bool, title: str = ""):
-    wait = await message.answer("⏳ Yuklanmoqda...")
+    wait = await message.answer(T(message.chat.id, "loading"))
     try:
         async with slots:
             with tempfile.TemporaryDirectory() as tmp:
                 path = await asyncio.to_thread(ytdl, target, tmp, audio)
                 if path.stat().st_size > MAX_SEND:
-                    await message.answer("❌ Fayl 50 MB dan katta.")
+                    await message.answer(T(message.chat.id, "big"))
                 elif audio:
                     performer, _, song = title.partition(" - ")
                     me = await message.bot.me()
@@ -141,7 +203,7 @@ async def send_media(message: Message, target: str, audio: bool, title: str = ""
                         FSInputFile(path),
                         title=(song or performer or None),
                         performer=(performer if song else None),
-                        caption=f"❤️ @{me.username} orqali istagan musiqangizni tez va oson toping! 🚀")
+                        caption=T(message.chat.id, "caption").format(bot=me.username))
                 elif path.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"):
                     await message.answer_photo(FSInputFile(path))
                 else:
@@ -149,9 +211,11 @@ async def send_media(message: Message, target: str, audio: bool, title: str = ""
                     name = await identify(str(path), tmp)
                     if name:
                         await send_song(message, name)
-    except Exception:
+    except Exception as e:
         logging.exception("Yuklash xatosi")
-        await message.answer("❌ Yuklab bo'lmadi. Havola yopiq, juda katta yoki vaqtincha bloklangan.")
+        if message.chat.id == ADMIN_ID:
+            await message.answer(f"🛠 Xato: {str(e)[:700]}")
+        await message.answer(T(message.chat.id, "fail"))
     finally:
         await wait.delete()
 
@@ -190,7 +254,7 @@ async def show_results(message: Message, query: str):
         logging.exception("Qidiruv xatosi")
         found = []
     if not found:
-        await message.answer("❌ Hech narsa topilmadi.")
+        await message.answer(T(message.chat.id, "nothing"))
         return
     text, kb = page_view(query, found, 0)
     sent = await message.answer(text, reply_markup=kb, parse_mode="HTML")
@@ -203,7 +267,7 @@ async def show_results(message: Message, query: str):
 async def turn_page(call: CallbackQuery):
     data = SEARCHES.get((call.message.chat.id, call.message.message_id))
     if not data:
-        await call.answer("Qidiruv eskirgan, qayta yozing.", show_alert=True)
+        await call.answer(T(call.from_user.id, "old"), show_alert=True)
         return
     await call.answer()
     text, kb = page_view(*data, int(call.data[2:]))
@@ -231,7 +295,7 @@ async def start(message: Message, bot: Bot, state: FSMContext):
             return
         except Exception:
             logging.exception("Start xabarini yuborib bo'lmadi")
-    await message.answer(DEFAULT_START)
+    await message.answer(T(message.from_user.id, "start"))
 
 
 # ---------- Admin panel ----------
@@ -377,9 +441,9 @@ async def recognize(message: Message, bot: Bot):
     media = (message.voice or message.audio or message.video
              or message.video_note or message.document)
     if (media.file_size or 0) > MAX_GET:
-        await message.answer("❌ Fayl 20 MB dan kichik bo'lsin.")
+        await message.answer(T(message.chat.id, "big20"))
         return
-    wait = await message.answer("🔎 Qidirilmoqda...")
+    wait = await message.answer(T(message.chat.id, "searching"))
     name = None
     try:
         with tempfile.TemporaryDirectory() as tmp:
@@ -392,7 +456,7 @@ async def recognize(message: Message, bot: Bot):
     if name:
         await send_song(message, name)
     else:
-        await message.answer("❌ Qo'shiq aniqlanmadi.")
+        await message.answer(T(message.chat.id, "unknown"))
 
 
 # ---------- Havola va qidiruv ----------
@@ -407,7 +471,7 @@ async def text(message: Message, bot: Bot):
     url = link.group()
     host = (urlparse(url).hostname or "").lower()
     if not any(host == s or host.endswith("." + s) for s in SITES):
-        await message.answer("❌ Bu sayt qo'llab-quvvatlanmaydi.")
+        await message.answer(T(message.chat.id, "site"))
         return
     await send_media(message, url, audio=False)
 
