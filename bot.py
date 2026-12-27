@@ -106,6 +106,26 @@ def yt_search(query: str) -> list:
         return y.extract_info(f"ytsearch5:{query}", download=False)["entries"]
 
 
+async def identify(src: str, folder: str):
+    clip = f"{folder}/clip.mp3"
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-y", "-loglevel", "error", "-i", src, "-t", "20", "-vn", clip)
+        await proc.wait()
+        track = (await Shazam().recognize(clip)).get("track")
+    except Exception:
+        logging.exception("Tanish xatosi")
+        return None
+    if not track:
+        return None
+    return f"{track.get('subtitle', '')} - {track.get('title', '')}"
+
+
+async def send_song(message: Message, name: str):
+    await message.answer(f"🎧 <b>{html.escape(name)}</b>", parse_mode="HTML")
+    await show_results(message, name)
+
+
 async def send_media(message: Message, target: str, audio: bool):
     wait = await message.answer("⏳ Yuklanmoqda...")
     try:
@@ -120,6 +140,9 @@ async def send_media(message: Message, target: str, audio: bool):
                     await message.answer_photo(FSInputFile(path))
                 else:
                     await message.answer_video(FSInputFile(path))
+                    name = await identify(str(path), tmp)
+                    if name:
+                        await send_song(message, name)
     except Exception:
         logging.exception("Yuklash xatosi")
         await message.answer("❌ Yuklab bo'lmadi. Havola yopiq, juda katta yoki vaqtincha bloklangan.")
@@ -145,8 +168,8 @@ async def show_results(message: Message, query: str):
 DEFAULT_START = (
     "🔥 Assalomu alaykum!\n\n"
     "• Instagram, TikTok, YouTube, Pinterest havolasini yuboring\n"
-    "• Qo'shiq nomi yoki ijrochini yozing\n"
-    "• Ovozli xabar, audio yoki video yuboring — qo'shiqni topaman")
+    "• Qo'shiq nomi, ijrochi yoki matnidan parcha yozing\n"
+    "• Ovozli xabar, audio, video, dumaloq video yoki fayl yuboring — qo'shiqni topaman")
 
 
 @dp.message(CommandStart())
@@ -299,32 +322,30 @@ async def add_channel(message: Message, bot: Bot, state: FSMContext):
 
 
 # ---------- Qo'shiqni tanish ----------
-@dp.message(F.voice | F.audio | F.video | F.video_note)
+@dp.message(F.voice | F.audio | F.video | F.video_note
+            | F.document.mime_type.regexp(r"^(audio|video)/"))
 async def recognize(message: Message, bot: Bot):
     if not await subscribed(bot, message.from_user.id, message):
         return
-    media = message.voice or message.audio or message.video or message.video_note
+    media = (message.voice or message.audio or message.video
+             or message.video_note or message.document)
     if (media.file_size or 0) > MAX_GET:
         await message.answer("❌ Fayl 20 MB dan kichik bo'lsin.")
         return
+    wait = await message.answer("🔎 Qidirilmoqda...")
+    name = None
     try:
         with tempfile.TemporaryDirectory() as tmp:
-            src, clip = f"{tmp}/input", f"{tmp}/clip.mp3"
+            src = f"{tmp}/input"
             await bot.download(media, destination=src)
-            proc = await asyncio.create_subprocess_exec(
-                "ffmpeg", "-loglevel", "error", "-i", src, "-t", "20", "-vn", clip)
-            await proc.wait()
-            result = await Shazam().recognize(clip)
+            name = await identify(src, tmp)
     except Exception:
-        logging.exception("Tanish xatosi")
-        result = {}
-    track = result.get("track")
-    if not track:
+        logging.exception("Faylni olishda xato")
+    await wait.delete()
+    if name:
+        await send_song(message, name)
+    else:
         await message.answer("❌ Qo'shiq aniqlanmadi.")
-        return
-    name = f"{track.get('subtitle', '')} - {track.get('title', '')}"
-    await message.answer(f"🎧 <b>{html.escape(name)}</b>", parse_mode="HTML")
-    await show_results(message, name)
 
 
 # ---------- Havola va qidiruv ----------
