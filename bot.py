@@ -103,7 +103,7 @@ def ytdl(target: str, folder: str, audio: bool) -> Path:
 def yt_search(query: str) -> list:
     opts = {"quiet": True, "extract_flat": True, "cookiefile": COOKIES}
     with yt_dlp.YoutubeDL(opts) as y:
-        return y.extract_info(f"ytsearch5:{query}", download=False)["entries"]
+        return y.extract_info(f"ytsearch30:{query}", download=False)["entries"]
 
 
 async def identify(src: str, folder: str):
@@ -126,7 +126,7 @@ async def send_song(message: Message, name: str):
     await show_results(message, name)
 
 
-async def send_media(message: Message, target: str, audio: bool):
+async def send_media(message: Message, target: str, audio: bool, title: str = ""):
     wait = await message.answer("⏳ Yuklanmoqda...")
     try:
         async with slots:
@@ -135,7 +135,13 @@ async def send_media(message: Message, target: str, audio: bool):
                 if path.stat().st_size > MAX_SEND:
                     await message.answer("❌ Fayl 50 MB dan katta.")
                 elif audio:
-                    await message.answer_audio(FSInputFile(path))
+                    performer, _, song = title.partition(" - ")
+                    me = await message.bot.me()
+                    await message.answer_audio(
+                        FSInputFile(path),
+                        title=(song or performer or None),
+                        performer=(performer if song else None),
+                        caption=f"❤️ @{me.username} orqali istagan musiqangizni tez va oson toping! 🚀")
                 elif path.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"):
                     await message.answer_photo(FSInputFile(path))
                 else:
@@ -150,26 +156,67 @@ async def send_media(message: Message, target: str, audio: bool):
         await wait.delete()
 
 
+SEARCHES = {}  # (chat, xabar) -> (so'rov, natijalar)
+
+
+def clock(seconds) -> str:
+    m, sec = divmod(int(seconds or 0), 60)
+    return f"{m}:{sec:02d}" if seconds else ""
+
+
+def page_view(query: str, found: list, page: int):
+    start = page * 10
+    part = found[start:start + 10]
+    lines = [f"🔍 {html.escape(query)}\n"]
+    buttons = []
+    for n, e in enumerate(part, 1):
+        title = html.escape((e.get("title") or "Nomsiz")[:80])
+        lines.append(f"<b>{n}.</b> {title} <b>{clock(e.get('duration'))}</b>")
+        buttons.append(InlineKeyboardButton(text=str(n), callback_data=f"s:{e['id']}"))
+    rows = [buttons[i:i + 5] for i in range(0, len(buttons), 5)]
+    last = (len(found) - 1) // 10
+    rows.append([
+        InlineKeyboardButton(text="⬅️", callback_data=f"p:{max(page - 1, 0)}"),
+        InlineKeyboardButton(text="❌", callback_data="x"),
+        InlineKeyboardButton(text="➡️", callback_data=f"p:{min(page + 1, last)}")])
+    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 async def show_results(message: Message, query: str):
+    query = query[:100]
     try:
-        found = await asyncio.to_thread(yt_search, query[:100])
+        found = await asyncio.to_thread(yt_search, query)
     except Exception:
         logging.exception("Qidiruv xatosi")
         found = []
     if not found:
         await message.answer("❌ Hech narsa topilmadi.")
         return
-    rows = [[InlineKeyboardButton(text=f"🎵 {e['title'][:55]}",
-                                  callback_data=f"s:{e['id']}")] for e in found]
-    await message.answer("Tanlang:",
-                         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    text, kb = page_view(query, found, 0)
+    sent = await message.answer(text, reply_markup=kb, parse_mode="HTML")
+    SEARCHES[(sent.chat.id, sent.message_id)] = (query, found)
+    if len(SEARCHES) > 500:
+        SEARCHES.pop(next(iter(SEARCHES)))
 
 
-DEFAULT_START = (
-    "🔥 Assalomu alaykum!\n\n"
-    "• Instagram, TikTok, YouTube, Pinterest havolasini yuboring\n"
-    "• Qo'shiq nomi, ijrochi yoki matnidan parcha yozing\n"
-    "• Ovozli xabar, audio, video, dumaloq video yoki fayl yuboring — qo'shiqni topaman")
+@dp.callback_query(F.data.startswith("p:"))
+async def turn_page(call: CallbackQuery):
+    data = SEARCHES.get((call.message.chat.id, call.message.message_id))
+    if not data:
+        await call.answer("Qidiruv eskirgan, qayta yozing.", show_alert=True)
+        return
+    await call.answer()
+    text, kb = page_view(*data, int(call.data[2:]))
+    try:
+        await call.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+    except Exception:
+        pass  # sahifa o'zgarmagan
+
+
+@dp.callback_query(F.data == "x")
+async def close_results(call: CallbackQuery):
+    await call.answer()
+    await call.message.delete()
 
 
 @dp.message(CommandStart())
@@ -369,8 +416,11 @@ async def text(message: Message, bot: Bot):
 async def pick(call: CallbackQuery, bot: Bot):
     await call.answer()
     if await subscribed(bot, call.from_user.id, call.message):
-        await send_media(call.message,
-                         f"https://www.youtube.com/watch?v={call.data[2:]}", audio=True)
+        vid = call.data[2:]
+        data = SEARCHES.get((call.message.chat.id, call.message.message_id))
+        title = next((e.get("title") or "" for e in data[1] if e["id"] == vid), "") if data else ""
+        await send_media(call.message, f"https://www.youtube.com/watch?v={vid}",
+                         audio=True, title=title)
 
 
 async def main():
